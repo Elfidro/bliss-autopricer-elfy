@@ -943,6 +943,10 @@ function readMarket(buyRows, sellRows, sku) {
   });
   // Same cut-off chooseMarket applied, so these rows are exactly market.bids.
   const buyFiltered = sortedBids.filter((l) => priceOf(l) <= market.bidCeiling);
+  // The out-of-stock buy bump stays a weapon under this (pricePolicy.bumpBuy).
+  if (sku) {
+    pricePolicy.recordLowestAsk(sku, sellFiltered.length ? priceOf(sellFiltered[0]) : null);
+  }
   return { market, buyFiltered, sellFiltered, anchor };
 }
 

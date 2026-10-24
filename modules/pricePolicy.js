@@ -337,19 +337,55 @@ function priceBelow(a, b, keyMetal) {
   return (a.metal || 0) < (b.metal || 0) - 0.005;
 }
 
+// Cheapest ask per SKU, our own bots' listings left out, as the pricer last
+// read the book (recordLowestAsk). null = no asks at all; a SKU missing from
+// the map has not been read since the pricer started.
+const lowestAsks = new Map();
+
+function recordLowestAsk(sku, askMetal) {
+  if (!sku) return;
+  lowestAsks.set(sku, Number.isFinite(askMetal) && askMetal > 0 ? askMetal : null);
+}
+
 // Out-of-stock buy bump, the last step: adj.buyAddWeapons whole weapons on
 // top of the buy the other rules produced, when the item's MARKET buy is above
 // adj.buyAddMinMetal. A key-priced buy with the key price not known yet counts
-// as above (a key is far over it). Skipped only when it would meet the sell.
+// as above (a key is far over it). Skipped when it would meet the sell.
+//
+// The bump never takes the buy to within one weapon of the cheapest ask:
+// Elowen's new midHats were all out of stock, so every one bid half a scrap
+// over the pricer and sat exactly at the cheapest ask (Mister Bubbles 1.72
+// market, 1.77 ask, bought at 1.77) - anyone could sell into her at the price
+// a buyer pays. It shrinks to what fits, and is skipped when the ask is not
+// known yet (or is key-priced before the key price is) rather than guessed.
+// A buy the other rules already put at or over that line is left as it is.
 function bumpBuy(out, item, adj, effects) {
   const keyMetal = keyMetalNow();
   const known = keyMetal > 0;
   const marketBuy = usesKeys(item.buy) && !known ? Infinity : priceToMetal(item.buy, keyMetal);
   if (!(marketBuy > adj.buyAddMinMetal + 0.005)) return;
+  let weapons = adj.buyAddWeapons;
+  if (!lowestAsks.has(item.sku)) {
+    effects.push('buy bump skipped: lowest ask not known yet');
+    return;
+  }
+  const ask = lowestAsks.get(item.sku);
+  if (ask !== null) {
+    if (usesKeys(out.buy) && !known) {
+      effects.push('buy bump skipped: key price not known');
+      return;
+    }
+    const room = toWeapons(ask - priceToMetal(out.buy, keyMetal)) - 1;
+    if (room < 1) {
+      effects.push(`buy bump skipped: within a weapon of the ${round(ask)} ref ask`);
+      return;
+    }
+    weapons = Math.min(weapons, room);
+  }
   const bumped = {
     ...out.buy,
     keys: out.buy.keys || 0,
-    metal: round((out.buy.metal || 0) + adj.buyAddWeapons * WEAPON),
+    metal: round((out.buy.metal || 0) + weapons * WEAPON),
   };
   // Nothing runs after this to raise the sell, so never buy at the sell.
   if (!priceBelow(bumped, out.sell, keyMetal)) {
@@ -357,7 +393,7 @@ function bumpBuy(out, item, adj, effects) {
     return;
   }
   out.buy = bumped;
-  effects.push(`buy +${adj.buyAddWeapons / 2} scrap (out of stock)`);
+  effects.push(`buy +${weapons / 2} scrap (out of stock${weapons < adj.buyAddWeapons ? ', capped under the ask' : ''})`);
 }
 
 // Returns the item as the bots should see it. Untouched items come back as-is.
@@ -597,4 +633,5 @@ module.exports = {
   describeBridge,
   lastSentFor,
   recordSent,
+  recordLowestAsk,
 };
