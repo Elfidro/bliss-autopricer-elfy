@@ -17,6 +17,8 @@ const SCHEMA_PATH = './schema.json';
 const PRICELIST_PATH = './files/pricelist.json';
 // The 24 h / 7 d medians, published each cycle for pricelist-ui's inflow guard.
 const ANCHORS_PATH = './files/anchors.json';
+// Who held the top bids, published each cycle for pricelist-ui's bid watch.
+const BID_WATCH_PATH = './files/bid-watch.json';
 const ITEM_LIST_PATH = './files/item_list.json';
 const { listen, socketIO, setSchemaManager } = require('./API/server.js');
 const { setWebSocketStatsProvider } = require('./API/routes/websocket-status.js');
@@ -86,6 +88,7 @@ const {
   bookIsWide,
 } = require('./modules/historyAnchor');
 const { anchorSell, SELL_ANCHOR_DEFAULTS } = require('./modules/sellAnchor');
+const bidWatch = require('./modules/bidWatch');
 const { priceKeyFromListings } = require('./modules/keyMarketPrice');
 
 const {
@@ -146,6 +149,8 @@ const updatedSkus = new Set();
 // cycle's price_history rows are written. Empty when the anchor is off or the
 // query failed, which turns every anchor rule off.
 let cycleAnchors = new Map();
+// This cycle's top bids per SKU (modules/bidWatch.js), flushed after the cycle.
+const bidSightings = bidWatch.createCollector(config.bidWatch);
 // Per-cycle counts for the one [ANCHOR] summary line.
 const anchorStats = { rampCapped: 0, sellFloored: 0, sellsLifted: 0, droppedAboveAnchor: 0 };
 
@@ -658,6 +663,15 @@ const calculateAndEmitPrices = async () => {
     await db.none(pgp.helpers.insert(values, cs) + ' ON CONFLICT DO NOTHING');
   }
 
+  // Who held the top bids this cycle (pricelist-ui alerts on a bid that
+  // vanishes right after a bot bought a stack).
+  try {
+    await bidSightings.flush(db, pgp);
+    await bidWatch.writeFile(db, BID_WATCH_PATH, config.bidWatch);
+  } catch (err) {
+    console.error('[BIDWATCH] could not record the top bids:', err.message);
+  }
+
   // Score the fresh pricelist against the live market for the dashboard.
   try {
     await recordAccuracy(db);
@@ -690,6 +704,11 @@ schemaManager.init(async function (err) {
     await ensureAnchorIndex(db);
   } catch (err) {
     console.error('[ANCHOR] could not create the price_history index:', err.message);
+  }
+  try {
+    await bidWatch.ensureTable(db);
+  } catch (err) {
+    console.error('[BIDWATCH] could not create tf2.bid_sightings:', err.message);
   }
   // Calculate and emit prices on start up.
   await calculateAndEmitPrices();
@@ -943,6 +962,7 @@ function readMarket(buyRows, sellRows, sku) {
   });
   // Same cut-off chooseMarket applied, so these rows are exactly market.bids.
   const buyFiltered = sortedBids.filter((l) => priceOf(l) <= market.bidCeiling);
+  bidSightings.record(sku, buyFiltered, priceOf);
   // The out-of-stock buy bump stays a weapon under this (pricePolicy.bumpBuy).
   if (sku) {
     pricePolicy.recordLowestAsk(sku, sellFiltered.length ? priceOf(sellFiltered[0]) : null);
