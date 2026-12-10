@@ -17,7 +17,10 @@ const insertListingsBatch = async (
   // De-duplicate: keep only the last occurrence for each unique key
   const dedupedMap = new Map();
   for (const entry of listings) {
-    const [response_item, sku, intent, steamid] = entry;
+    // entry is [response_item, sku, currencies, intent, steamid]. This used to
+    // read intent and steamid from the wrong slots, so the key collapsed every
+    // batch to one listing per item and intent.
+    const [response_item, sku, , intent, steamid] = entry;
     const key = `${response_item.name}|${sku}|${intent}|${steamid}`;
     dedupedMap.set(key, entry); // overwrites previous, so last wins
   }
