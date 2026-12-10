@@ -108,6 +108,7 @@ Each bot has its own `config.json` file in its directory with TF2Autobot setting
 | `minListingCount`       | number  | `3`     | Minimum buy/sell listings required to price an item (range: 1-20) |
 | `usePriceDbFallback`    | boolean | `true`  | Use pricedb.io as primary fallback, then SCM if item not found   |
 | `alwaysQuerySnapshotAPI`| boolean | `true`  | Always query the snapshot API for price data                      |
+| `snapshotSeed`         | object  | off     | Seeds thin items (buy listings under `minListingCount`) from backpack.tf's classifieds snapshot, one item every `intervalSec` (15), each at most once per `reseedHours` (24); pauses `backoffSec` (600) on a 429. Needs `bptfToken`. See `modules/snapshotSeeder.js`. |
 | `maxPercentageDifferences.buy` | number | `5` | Maximum percentage difference for buy prices vs baseline    |
 | `maxPercentageDifferences.sell` | number | `-8` | Maximum percentage difference for sell prices vs baseline  |
 | `priceSwingLimits.maxBuyIncrease` | number | `0.1` | Maximum buy price increase (10%)                        |

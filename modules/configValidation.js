@@ -31,6 +31,17 @@ const DEFAULTS = {
     skipWhenListingsAtLeast: { buy: 5, sell: 3, total: 5 },
   },
   alwaysQuerySnapshotAPI: false,
+  // Fetch backpack.tf's classifieds snapshot, one item at a time, for items
+  // with fewer buy listings than minListingCount (modules/snapshotSeeder.js).
+  // The websocket never reports a listing that is only bumped, so quiet items
+  // otherwise lose their whole book after 5 days. Needs bptfToken.
+  snapshotSeed: {
+    enabled: false,
+    intervalSec: 15,
+    reseedHours: 24,
+    backoffSec: 600,
+    idleSec: 1800,
+  },
   fallbackOntoPricesTf: false,
   // The key is priced from the live backpack.tf book (modules/keyMarketPrice.js)
   // with pricedb.io as reference and fallback. A listings price further than

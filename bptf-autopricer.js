@@ -67,7 +67,14 @@ emitQueue.enqueue = (item) => {
 
 const { fetchKeyPriceFromPriceDB } = require('./modules/keyPriceUtils');
 
-const { updateMovingAverages, updateListingStats } = require('./modules/listingAverages');
+const {
+  updateMovingAverages,
+  updateListingStats,
+  updateListingStatsBatch,
+} = require('./modules/listingAverages');
+const { createSnapshotSeeder } = require('./modules/snapshotSeeder');
+const { createListingFilter, altNameForm } = require('./modules/listingFilter');
+const { displayNameForSku, schemaItemForSku } = require('./modules/schemaInstance');
 const { recordStatus, getStatus, shortReason } = require('./modules/pricingStatus');
 const { recordAccuracy } = require('./modules/marketAccuracy');
 const {
@@ -299,7 +306,8 @@ const { initBptfWebSocket } = require('./websocket/bptfWebSocket');
 // Load item names and bounds from item_list.json
 const createItemListManager = require('./modules/itemList');
 const itemListManager = createItemListManager(ITEM_LIST_PATH, config);
-const { watchItemList, getAllowedItemNames, getItemBounds, allowAllItems } = itemListManager;
+const { watchItemList, getAllowedItemNames, isAllowedItemName, getItemBounds, allowAllItems } =
+  itemListManager;
 watchItemList();
 
 // When priceWithoutSellListings is on, an item only needs buy-side depth to be
@@ -912,12 +920,14 @@ async function loadBook(name) {
   let buyListings = await getListings(db, name, 'buy');
   let sellListings = await getListings(db, name, 'sell');
 
-  // If not enough listings, try with 'The ' prefix (if not already present)
-  if ((!buyListings || buyListings.rowCount === 0) && !name.startsWith('The ')) {
-    buyListings = await getListings(db, 'The ' + name, 'buy');
+  // Rows are stored under backpack.tf's spelling, which may differ from the
+  // item list's by a leading 'The '. Try the other form when one comes back empty.
+  const otherName = altNameForm(name);
+  if (!buyListings || buyListings.rowCount === 0) {
+    buyListings = await getListings(db, otherName, 'buy');
   }
-  if ((!sellListings || sellListings.rowCount === 0) && !name.startsWith('The ')) {
-    sellListings = await getListings(db, 'The ' + name, 'sell');
+  if (!sellListings || sellListings.rowCount === 0) {
+    sellListings = await getListings(db, otherName, 'sell');
   }
 
   const ownIds = new Set(config.ownBotSteamIDs || []);
@@ -1802,6 +1812,7 @@ const finalisePrice = async (arr, name, sku, prevBySku = null) => {
 // Initialize the websocket and pass in dependencies
 const bptfWebSocket = initBptfWebSocket({
   getAllowedItemNames,
+  isAllowedItemName,
   allowAllItems,
   schemaManager,
   Methods,
@@ -1818,6 +1829,27 @@ const bptfWebSocket = initBptfWebSocket({
 
 // Provide websocket stats to the API
 setWebSocketStatsProvider(() => bptfWebSocket.getStats());
+
+// Fills in the book for items the feed leaves thin (modules/snapshotSeeder.js).
+const snapshotSeeder = createSnapshotSeeder({
+  db,
+  config,
+  getAllowedItemNames,
+  getSkuFromName: (name) => schemaManager.schema.getSkuFromName(name),
+  snapshotNameForSku: (sku) => displayNameForSku(sku, schemaItemForSku(sku)),
+  keepListing: createListingFilter({
+    config,
+    excludedSteamIds,
+    excludedListingDescriptions,
+    blockedAttributes,
+    Methods,
+  }),
+  Methods,
+  insertListingsBatch: (listings) => insertListingsBatch(pgp, db, updateListingStats, listings),
+  updateListingStatsBatch: (skus) => updateListingStatsBatch(db, skus),
+  onListingUpdate: (sku) => updatedSkus.add(sku),
+});
+snapshotSeeder.start();
 
 // Add websocket health monitoring to the periodic tasks
 setInterval(() => {

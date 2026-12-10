@@ -3,6 +3,7 @@ const { clearInterval, setInterval } = require('timers');
 const ReconnectingWebSocket = require('reconnecting-websocket');
 const ws = require('ws');
 const { WebSocket } = require('ws');
+const { createListingFilter } = require('../modules/listingFilter');
 const { startRelayServer } = require('./relayServer');
 
 let insertQueue = [];
@@ -28,6 +29,7 @@ function logWebSocketEvent(logFile, message) {
 
 function initBptfWebSocket({
   getAllowedItemNames,
+  isAllowedItemName,
   allowAllItems,
   schemaManager,
   Methods,
@@ -171,27 +173,21 @@ function initBptfWebSocket({
     }
   }
 
-  // Precomputed once per connection rather than per listing. These were being
-  // rebuilt inside the message handler: a RegExp per excluded description per
-  // listing, and a fresh stringified array of every blocked attribute value per
-  // attribute of every listing. At backpack.tf's event rate that was the single
-  // largest source of short-lived garbage in the process.
-  // Our own bots list at prices this pricer produced; feeding those back in
-  // makes the pricer chase its own output.
-  const excludedSteamIdSet = new Set([...(excludedSteamIds || []), ...(config?.ownBotSteamIDs || [])]);
-  // Attributes that make a listing a different item from the base one, whatever
-  // their value: paint (142, 261), Halloween spells (1004-1009) and strange parts
-  // (379-385). Matching on paint *values* alone missed "any paint" buy orders,
-  // which carry the paint attribute with no colour and were polluting the buy
-  // side (e.g. 20 ref "any painted" orders on 1.33 ref hats).
-  const blockedDefindexes = new Set(
-    (config?.blockedAttributeDefindexes || [142, 261, 1004, 1005, 1006, 1007, 1008, 1009, 379, 380, 381, 382, 383, 384, 385]).map(Number)
-  );
-  const excludedDescriptionPatterns = (excludedListingDescriptions || []).map(
-    (detail) => new RegExp(`\\b${detail}\\b`, 'i')
-  );
-  const blockedAttributeValues = new Set(Object.values(blockedAttributes || {}).map(String));
-  const blockedAttributeNames = Object.keys(blockedAttributes || {});
+  // Built once per connection rather than per listing (modules/listingFilter.js,
+  // shared with the snapshot seeder so both keep exactly the same rows).
+  const keepListing = createListingFilter({
+    config,
+    excludedSteamIds,
+    excludedListingDescriptions,
+    blockedAttributes,
+    Methods,
+  });
+  // backpack.tf names proper-name items "The X"; the item list may say "X".
+  // Accept either spelling, or those items never get a single listing.
+  const isAllowedName =
+    typeof isAllowedItemName === 'function'
+      ? isAllowedItemName
+      : (name) => getAllowedItemNames().has(name);
 
   let ignoredEventCount = 0;
 
@@ -202,80 +198,36 @@ function initBptfWebSocket({
       ignoredEventCount++;
       return;
     }
-    if (allowAllItems() || getAllowedItemNames().has(e.payload.item.name)) {
+    if (allowAllItems() || isAllowedName(e.payload.item.name)) {
       let response_item = e.payload.item;
-      let spells = e.payload.item.spells;
       let steamid = e.payload.steamid;
       let intent = e.payload.intent;
       switch (e.event) {
         case 'listing-update': {
-          //          console.log('[WebSocket] Received a socket listing update for : ' + response_item.name);
-
-          let currencies = e.payload.currencies;
-          let listingDetails = e.payload.details;
-          let listingItemObject = e.payload.item;
-
-          if (!e.payload.userAgent) {
+          const listing = {
+            steamid,
+            intent,
+            currencies: e.payload.currencies,
+            details: e.payload.details,
+            userAgent: e.payload.userAgent,
+            item: response_item,
+          };
+          if (!keepListing(listing, response_item.name)) {
             return;
           }
-          if (!Methods.validateObject(currencies)) {
-            return;
-          }
-          if (spells && Array.isArray(spells) && spells.length > 0) {
-            console.log(
-              `[WebSocket] Ignored listing update for item with spells, as they are not supported. ${response_item.name} has spells: ${spells.map((spell) => spell.name).join(', ')}`
-            );
-            return;
-          }
-
-          if (
-            listingItemObject.attributes &&
-            listingItemObject.attributes.some((attribute) => {
-              return (
-                typeof attribute === 'object' &&
-                attribute.float_value &&
-                blockedAttributeValues.has(String(attribute.float_value)) &&
-                !blockedAttributeNames.some((key) => response_item.name.includes(key))
+          const currencies = Methods.createCurrencyObject(e.payload.currencies);
+          try {
+            var sku = schemaManager.schema.getSkuFromName(response_item.name);
+            if (sku === null || sku === undefined) {
+              throw new Error(
+                `| UPDATING PRICES |: Couldn't price ${response_item.name}. Issue with retrieving this items defindex.`
               );
-            })
-          ) {
-            return;
-          }
-
-          if (
-            listingItemObject.attributes &&
-            !blockedAttributeNames.some((key) => response_item.name.includes(key)) &&
-            listingItemObject.attributes.some(
-              (attribute) => typeof attribute === 'object' && blockedDefindexes.has(Number(attribute.defindex))
-            )
-          ) {
-            return;
-          }
-
-          currencies = Methods.createCurrencyObject(currencies);
-
-          if (!excludedSteamIdSet.has(steamid)) {
-            // Normalised once, not once per excluded description. Listings with
-            // no description at all are kept: plenty of bots (Gladiator.tf among
-            // them) post none, and dropping them thinned the market data.
-            const normalisedDetails = listingDetails
-              ? listingDetails.normalize('NFKD').toLowerCase().trim()
-              : '';
-            if (!excludedDescriptionPatterns.some((pattern) => pattern.test(normalisedDetails))) {
-              try {
-                var sku = schemaManager.schema.getSkuFromName(response_item.name);
-                if (sku === null || sku === undefined) {
-                  throw new Error(
-                    `| UPDATING PRICES |: Couldn't price ${response_item.name}. Issue with retrieving this items defindex.`
-                  );
-                }
-                queueInsertListing(response_item, sku, currencies, intent, steamid);
-                onListingUpdate(sku);
-              } catch (e) {
-                console.log(e);
-                console.log("Couldn't create a price for " + response_item.name);
-              }
             }
+            queueInsertListing(response_item, sku, currencies, intent, steamid);
+            onListingUpdate(sku);
+          } catch (e) {
+            console.log(e);
+            console.log("Couldn't create a price for " + response_item.name);
           }
           break;
         }

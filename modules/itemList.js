@@ -1,5 +1,6 @@
 const fs = require('fs');
 const chokidar = require('chokidar');
+const { altNameForm } = require('./listingFilter');
 
 function createItemListManager(ITEM_LIST_PATH, config) {
   let allowedItemNames = new Set();
@@ -23,6 +24,17 @@ function createItemListManager(ITEM_LIST_PATH, config) {
             maxSellMetal: typeof item.maxSellMetal === 'number' ? item.maxSellMetal : undefined,
           });
         }
+        // Names listed twice, once with "The " and once without, are priced
+        // twice under one sku. Say so; the short one can be removed.
+        const doubled = [...allowedItemNames].filter(
+          (n) => !n.startsWith('The ') && allowedItemNames.has(`The ${n}`)
+        );
+        if (doubled.length > 0) {
+          console.warn(
+            `[ITEM LIST] ${doubled.length} item(s) listed both with and without "The " ` +
+              `(e.g. ${doubled.slice(0, 3).join(', ')}); the short form can be removed.`
+          );
+        }
         console.log('Updated allowed item names and bounds.');
       }
     } catch (error) {
@@ -42,6 +54,10 @@ function createItemListManager(ITEM_LIST_PATH, config) {
     loadNames,
     watchItemList,
     getAllowedItemNames: () => allowedItemNames,
+    // True for a listed name in either spelling: backpack.tf calls proper-name
+    // items "The X" while the list may say "X" (and the other way round).
+    isAllowedItemName: (name) =>
+      allowedItemNames.has(name) || allowedItemNames.has(altNameForm(name)),
     getItemBounds: () => itemBounds,
     allowAllItems: () => config.priceAllItems === true,
   };

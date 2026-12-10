@@ -198,4 +198,5 @@ module.exports = {
   looksLikeSku,
   canonicalItemName,
   displayNameForSku,
+  schemaItemForSku,
 };
